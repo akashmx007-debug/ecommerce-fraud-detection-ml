@@ -2,11 +2,11 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://YOUR_RENDER_SERVICE.onrender.com/api/:path*"
+      "destination": "https://ecommerce-fraud-detection-ml-rr18.onrender.com/api/:path*"
     },
     {
       "source": "/static/:path*",
-      "destination": "https://YOUR_RENDER_SERVICE.onrender.com/static/:path*"
+      "destination": "https://ecommerce-fraud-detection-ml-rr18.onrender.com/static/:path*"
     },
     {
       "source": "/(.*)",
