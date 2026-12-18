@@ -1,0 +1,89 @@
+{
+  "dataset": {
+    "totalRows": 23634,
+    "legitCount": 22412,
+    "fraudCount": 1222,
+    "legitPct": 94.8,
+    "fraudPct": 5.2,
+    "trainRows": 18907,
+    "testRows": 4727
+  },
+  "models": [
+    {
+      "name": "StackingClassifier",
+      "badge": "Recommended \u00b7 Highest AUC",
+      "trainAccuracy": 95.2,
+      "testAccuracy": 94.1,
+      "rocAuc": 0.8298,
+      "prAuc": 0.3977,
+      "threshold": 0.15,
+      "confusionMatrixUrl": "/static/output1.png",
+      "classes": [
+        {
+          "label": "0 (Not Fraudulent)",
+          "recall": 0.97,
+          "f1": 0.97,
+          "precision": 0.97
+        },
+        {
+          "label": "1 (Fraudulent)",
+          "recall": 0.39,
+          "f1": 0.41,
+          "precision": 0.42
+        }
+      ]
+    },
+    {
+      "name": "XGBClassifier",
+      "badge": "Fast Gradient Boost",
+      "trainAccuracy": 94.6,
+      "testAccuracy": 93.5,
+      "rocAuc": 0.8287,
+      "prAuc": 0.3911,
+      "threshold": 0.19,
+      "confusionMatrixUrl": "/static/output.png",
+      "classes": [
+        {
+          "label": "0 (Not Fraudulent)",
+          "recall": 0.96,
+          "f1": 0.97,
+          "precision": 0.97
+        },
+        {
+          "label": "1 (Fraudulent)",
+          "recall": 0.42,
+          "f1": 0.4,
+          "precision": 0.38
+        }
+      ]
+    }
+  ],
+  "accuracyComparison": [
+    {
+      "model": "StackingClassifier",
+      "trainAccuracy": 95.2,
+      "testAccuracy": 94.1,
+      "rocAucPct": 83.0
+    },
+    {
+      "model": "XGBClassifier",
+      "trainAccuracy": 94.6,
+      "testAccuracy": 93.5,
+      "rocAucPct": 82.9
+    }
+  ],
+  "classDistribution": [
+    {
+      "name": "Not Fraudulent",
+      "value": 94.8,
+      "count": 22412,
+      "color": "#10b981"
+    },
+    {
+      "name": "Fraudulent",
+      "value": 5.2,
+      "count": 1222,
+      "color": "#f43f5e"
+    }
+  ]
+}

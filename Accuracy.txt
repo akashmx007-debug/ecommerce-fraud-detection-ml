@@ -1,0 +1,13 @@
+E-Commerce Fraud Detection Based on Machine Learning (Leak-Free Stratified Pipeline)
+
+****************************************************
+Dataset: 23634 transactions (22412 legitimate / 1222 fraudulent)
+****************************************************
+Algorithm / Model Used: StackingClassifier (Threshold: 0.15)
+Accuracy Train Score: 95.2% | Test Score: 94.1%
+ROC-AUC: 0.8298 | PR-AUC: 0.3977
+****************************************************
+Algorithm / Model Used: XGBClassifier (Threshold: 0.19)
+Accuracy Train Score: 94.6% | Test Score: 93.5%
+ROC-AUC: 0.8287 | PR-AUC: 0.3911
+****************************************************

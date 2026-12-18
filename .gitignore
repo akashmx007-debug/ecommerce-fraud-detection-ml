@@ -1,0 +1,29 @@
+# Python & Flask secrets / caches
+.flask_secret
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local IDE & OS files
+.vscode/
+Thumbs.db
+*.log
+
+# Frontend dependencies
+frontend/node_modules/
+
+# Duplicate / raw training data (runtime loads root fraud_*.pkl & upload.csv)
+model/fraud_stack.pkl
+model/fraud_xg.pkl
+model/Fraudulent_E-Commerce_Transaction_Data_2.csv
+
+# Unused legacy Bootstrap template assets (keep React hero background & EDA plots)
+static/css/
+static/js/
+static/lib/
+static/scss/
+static/img/*
+!static/img/hero-containers.jpg
