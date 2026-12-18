@@ -4,11 +4,13 @@ import json
 import os
 import secrets
 import sys
-import joblib
-import pandas as pd
-import xgboost as xgb
+import threading
+import time
 from flask import Flask, Response, request, jsonify, render_template, send_from_directory, session
 from werkzeug.security import check_password_hash, generate_password_hash
+
+os.environ.setdefault("LOKY_MAX_CPU_COUNT", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.path.join(BASE_DIR, "model")
@@ -17,7 +19,17 @@ FRONTEND_DIST_DIR = os.path.join(BASE_DIR, "frontend", "dist")
 if MODEL_DIR not in sys.path:
     sys.path.insert(0, MODEL_DIR)
 
-from features import BASE_FEATURES, add_derived_features
+BASE_FEATURES = [
+    "Transaction Amount",
+    "Payment Method",
+    "Product Category",
+    "Quantity",
+    "Customer Age",
+    "Device Used",
+    "Account Age Days",
+    "Transaction Hour",
+    "Address Match",
+]
 
 app = Flask(
     __name__,
@@ -77,8 +89,70 @@ def add_security_headers(response):
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     return response
 
-xgboost_bundle = joblib.load(os.path.join(BASE_DIR, "fraud_xg.pkl"))
-stacking_bundle = joblib.load(os.path.join(BASE_DIR, "fraud_stack.pkl"))
+_PD_LOCK = threading.Lock()
+_MODEL_LOCK = threading.Lock()
+_ml_state = {
+    "pd": None,
+    "xgb": None,
+    "add_derived_features": None,
+    "xgboost_bundle": None,
+    "stacking_bundle": None,
+    "warmup_started": False,
+}
+
+
+def _get_pd_and_features():
+    """Import pandas and shared feature helpers lazily to keep app boot fast."""
+    if _ml_state["pd"] is None:
+        with _PD_LOCK:
+            if _ml_state["pd"] is None:
+                import pandas as pd
+                from features import add_derived_features
+
+                _ml_state["add_derived_features"] = add_derived_features
+                _ml_state["pd"] = pd
+    return _ml_state["pd"], _ml_state["add_derived_features"]
+
+
+def ensure_models_loaded():
+    """Load and cache trained ML bundles once on demand or during background warmup."""
+    if _ml_state["xgboost_bundle"] is not None and _ml_state["stacking_bundle"] is not None:
+        return _ml_state["xgboost_bundle"], _ml_state["stacking_bundle"]
+    with _MODEL_LOCK:
+        if _ml_state["xgboost_bundle"] is None or _ml_state["stacking_bundle"] is None:
+            import joblib
+            import xgboost as xgb
+
+            _ml_state["xgb"] = xgb
+            _get_pd_and_features()
+            if _ml_state["xgboost_bundle"] is None:
+                _ml_state["xgboost_bundle"] = joblib.load(os.path.join(BASE_DIR, "fraud_xg.pkl"))
+            if _ml_state["stacking_bundle"] is None:
+                bundle = joblib.load(os.path.join(BASE_DIR, "fraud_stack.pkl"))
+                pipeline = bundle.get("pipeline") if isinstance(bundle, dict) else bundle
+                clf = getattr(pipeline, "named_steps", {}).get("clf")
+                if hasattr(clf, "n_jobs"):
+                    clf.n_jobs = 1
+                _ml_state["stacking_bundle"] = bundle
+            print("[FraudGuard] ML models loaded and ready.", flush=True)
+    return _ml_state["xgboost_bundle"], _ml_state["stacking_bundle"]
+
+
+def start_model_warmup(delay_seconds=2.0):
+    """Preload ML models asynchronously after the web server binds its port."""
+    if _ml_state["warmup_started"]:
+        return
+    _ml_state["warmup_started"] = True
+
+    def _warm():
+        try:
+            if delay_seconds > 0:
+                time.sleep(delay_seconds)
+            ensure_models_loaded()
+        except Exception as exc:
+            print(f"[FraudGuard] Background model warmup failed: {exc}", flush=True)
+
+    threading.Thread(target=_warm, daemon=True, name="model-warmup").start()
 
 PAYMENT_METHODS = {
     "0": "PayPal",
@@ -137,6 +211,7 @@ def serve_spa_or_template(template_name):
 def get_model_and_threshold(model_name):
     if model_name not in ("XGBClassifier", "StackingClassifier"):
         raise ValueError("Model must be XGBClassifier or StackingClassifier.")
+    xgboost_bundle, stacking_bundle = ensure_models_loaded()
     bundle = xgboost_bundle if model_name == "XGBClassifier" else stacking_bundle
     if isinstance(bundle, dict) and "pipeline" in bundle:
         return bundle["pipeline"], float(bundle.get("threshold", 0.5))
@@ -145,6 +220,8 @@ def get_model_and_threshold(model_name):
 
 def build_feature_contributions(pipeline, fe_df, raw_row, model_name):
     """Compute grouped per-prediction TreeSHAP log-odds contributions from the XGBoost booster."""
+    ensure_models_loaded()
+    xgb = _ml_state["xgb"]
     prep = pipeline.named_steps["prep"]
     clf = pipeline.named_steps["clf"]
 
@@ -261,6 +338,7 @@ def prepare_batch_dataframe(df):
 
 def load_uploaded_or_sample_csv(missing_msg="No CSV file uploaded."):
     """Load either a workspace sample CSV or an uploaded multipart CSV file."""
+    pd, _ = _get_pd_and_features()
     sample = request.form.get("sample") or (request.get_json(silent=True) or {}).get("sample")
     if sample == "upload":
         return pd.read_csv(os.path.join(BASE_DIR, "upload.csv"), encoding="unicode_escape"), "upload.csv"
@@ -331,6 +409,7 @@ def run_fraud_prediction(payload):
     if not (0 <= transaction_hour <= 23):
         raise ValueError("Transaction_Hour must be between 0 and 23.")
 
+    pd, add_derived_features = _get_pd_and_features()
     raw_df = pd.DataFrame(
         [
             [
@@ -493,6 +572,7 @@ def api_health():
         "status": "ok",
         "spaBuilt": has_built_spa(),
         "modelsLoaded": ["StackingClassifier", "XGBClassifier"],
+        "modelsReady": _ml_state["xgboost_bundle"] is not None and _ml_state["stacking_bundle"] is not None,
     })
 
 @app.route("/api/login", methods=["POST"])
@@ -546,6 +626,7 @@ def api_predict_batch():
         df, file_name = load_uploaded_or_sample_csv("No CSV file uploaded for batch scoring.")
 
         work = prepare_batch_dataframe(df)
+        _, add_derived_features = _get_pd_and_features()
         fe_df = add_derived_features(work)
         pipeline, threshold = get_model_and_threshold(model_name)
 
@@ -613,6 +694,7 @@ def api_predict():
 @app.route("/api/sample-transactions", methods=["GET"])
 @login_required
 def api_sample_transactions():
+    pd, _ = _get_pd_and_features()
     csv_path = os.path.join(BASE_DIR, "test_data", "test_data.csv")
     df = pd.read_csv(csv_path, encoding="unicode_escape")
     samples = []
@@ -667,8 +749,10 @@ def api_charts():
 
 
 if __name__ == "__main__":
-    host = os.environ.get("FLASK_HOST", "127.0.0.1")
-    port = int(os.environ.get("FLASK_PORT", "5000"))
+    render_port = os.environ.get("PORT")
+    default_host = "0.0.0.0" if render_port else "127.0.0.1"
+    host = os.environ.get("FLASK_HOST", default_host)
+    port = int(render_port or os.environ.get("FLASK_PORT", "5000"))
     debug = os.environ.get("FLASK_DEBUG", "0") == "1"
     if debug:
         app.run(host=host, port=port, debug=True)
@@ -676,7 +760,8 @@ if __name__ == "__main__":
         try:
             from waitress import serve
 
-            print(f"Serving FraudGuard ML via Waitress on http://{host}:{port}")
+            start_model_warmup(delay_seconds=2.0)
+            print(f"Serving FraudGuard ML via Waitress on http://{host}:{port}", flush=True)
             serve(app, host=host, port=port, threads=4)
         except ImportError:
             app.run(host=host, port=port, debug=False)
