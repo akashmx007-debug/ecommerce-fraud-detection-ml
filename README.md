@@ -73,6 +73,23 @@ Verified holdout metrics from `model/metrics.json` (`4,727` test transactions):
 
 > Non-fraudulent class (`0`) achieves `0.97` precision / `0.97` F1 on both models (`0.97` recall for `StackingClassifier`, `0.96` recall for `XGBClassifier`).
 
+### Confusion Matrices (Holdout Test Set: 4,727 Transactions)
+
+<table>
+  <tr>
+    <td align="center"><strong>StackingClassifier (Threshold = 0.15)</strong></td>
+    <td align="center"><strong>XGBClassifier (Threshold = 0.19)</strong></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="static/output1.png" alt="StackingClassifier Confusion Matrix (Threshold = 0.15)" width="420" /></td>
+    <td align="center"><img src="static/output.png" alt="XGBClassifier Confusion Matrix (Threshold = 0.19)" width="420" /></td>
+  </tr>
+  <tr>
+    <td align="center">TN: <code>4,352</code> · FP: <code>131</code> · FN: <code>148</code> · TP: <code>96</code></td>
+    <td align="center">TN: <code>4,318</code> · FP: <code>165</code> · FN: <code>141</code> · TP: <code>103</code></td>
+  </tr>
+</table>
+
 ---
 
 ## Tech Stack
