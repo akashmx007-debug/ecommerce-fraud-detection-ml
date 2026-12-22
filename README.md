@@ -17,6 +17,27 @@ FraudGuard ML is an end-to-end machine learning web application for detecting fr
 
 ---
 
+## Screenshots
+
+### Home Overview — Live Model Benchmarks & Workflow
+![FraudGuard ML Homepage](docs/screenshots/home.jpg)
+
+### Single Order Risk Check — Real-Time Verdict & TreeSHAP Risk Drivers
+![Single Order Risk Check with Fraudulent Verdict and TreeSHAP Drivers](docs/screenshots/prediction-shap.jpg)
+
+<table>
+  <tr>
+    <td align="center" width="50%"><strong>Bulk CSV Fraud Scanner</strong></td>
+    <td align="center" width="50%"><strong>Model Accuracy &amp; Evaluation</strong></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/bulk-scanner.jpg" alt="Bulk CSV Fraud Scanner" /></td>
+    <td align="center"><img src="docs/screenshots/model-accuracy.jpg" alt="Model Accuracy and Evaluation Comparison" /></td>
+  </tr>
+</table>
+
+---
+
 ## Key Features
 
 - **Single Order Risk Check:** Screen individual transactions (manually or via sample presets from `test_data/test_data.csv`) for an instant *Fraudulent / Not Fraudulent* verdict, fraud probability score, and calibrated decision threshold.
@@ -129,6 +150,7 @@ E-Commerce Fraud/
 │   ├── vercel.json          # SPA fallback + /api/* & /static/* rewrites to Render
 │   └── src/                 # Pages (Home, Login, Upload, Prediction, Performance, Analytics)
 ├── static/                  # Hero image & generated confusion matrices / EDA plots
+├── docs/screenshots/        # Live UI screenshots embedded in README
 ├── templates/               # Legacy Flask HTML fallback templates
 ├── test_data/test_data.csv  # Sample transactions used for quick presets
 └── tests/
