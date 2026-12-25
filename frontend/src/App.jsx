@@ -11,21 +11,13 @@ const PerformancePage = lazy(() => import('./pages/PerformancePage'))
 const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage'))
 
 function PageLoader({ label = 'Loading view...' }) {
-  return (
-    <div className="flex min-h-[40vh] items-center justify-center text-sm font-medium text-[#6E5A42]">
-      {label}
-    </div>
-  )
+  return <div className="page-loader">{label}</div>
 }
 
 function ProtectedRoute({ children }) {
   const { isAuthenticated, checking } = useAuth()
   if (checking) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-[#FFFBF2] text-sm font-medium text-[#6E5A42]">
-        Verifying session...
-      </div>
-    )
+    return <PageLoader label="Verifying session..." />
   }
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />

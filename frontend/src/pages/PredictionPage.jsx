@@ -1,18 +1,14 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { jsPDF } from 'jspdf'
 import { useAuth } from '../context/AuthContext'
 import {
   AlertCircle,
   CheckCircle2,
-  Clock,
   Download,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
-  TrendingDown,
-  TrendingUp,
 } from 'lucide-react'
 
 const PAYMENT_OPTIONS = [
@@ -80,7 +76,7 @@ const SCENARIO_PRESETS = [
     id: 'late_night',
     label: 'High-Value Late Night',
     badge: 'Review',
-    tone: 'gold',
+    tone: 'amber',
     values: {
       Transaction_Amount: '620.00',
       Payment_Method: '0',
@@ -133,6 +129,151 @@ function getImpactTag(contribution) {
   return abs >= 0.75 ? 'Lowers Risk (Strong)' : 'Lowers Risk'
 }
 
+// The API sends names in lower case ("credit card"), next to values that must stay as they are ("2 days")
+function titleCase(text) {
+  return /\d/.test(text) ? text : String(text).replace(/(^|\s)[a-z]/g, (letter) => letter.toUpperCase())
+}
+
+// Scrolls to a panel only when it changed out of sight, e.g. after submitting from the bottom of the form on a phone
+function revealIfHidden(element) {
+  const top = element?.getBoundingClientRect().top
+  if (top === undefined || (top >= 0 && top < window.innerHeight * 0.7)) return
+  const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  element.scrollIntoView({ block: 'start', behavior: calm ? 'auto' : 'smooth' })
+}
+
+function Required() {
+  return (
+    <span className="field-required" aria-hidden="true">
+      *
+    </span>
+  )
+}
+
+function NumberField({ name, label, hint, unit, currency, value, onChange, ...inputProps }) {
+  return (
+    <div>
+      <label htmlFor={name} className="field-label">
+        {label} <Required />
+      </label>
+      <div className="input-wrap">
+        {(unit || currency) && (
+          <span className={currency ? 'input-unit input-currency' : 'input-unit'} aria-hidden="true">
+            {currency || unit}
+          </span>
+        )}
+        <input
+          id={name}
+          name={name}
+          type="number"
+          required
+          aria-describedby={`${name}-hint`}
+          value={value}
+          onChange={(e) => onChange(name, e.target.value)}
+          className="input"
+          {...inputProps}
+        />
+      </div>
+      <p id={`${name}-hint`} className="field-hint">
+        {hint}
+      </p>
+    </div>
+  )
+}
+
+function ChoiceGroup({ name, label, showLabel = true, options, value, onChange, half = false, className = '' }) {
+  const labelProps = showLabel ? { 'aria-labelledby': `${name}-label` } : { 'aria-label': label }
+  return (
+    <div className={half ? 'field-half' : 'field-wide'}>
+      {showLabel && (
+        <span id={`${name}-label`} className="field-label">
+          {label} <Required />
+        </span>
+      )}
+      <div role="radiogroup" {...labelProps} className={`choices ${className}`}>
+        {options.map((opt) => (
+          <label key={opt.value}>
+            <input
+              type="radio"
+              name={name}
+              value={opt.value}
+              checked={value === opt.value}
+              onChange={(e) => onChange(name, e.target.value)}
+            />
+            <span>
+              {opt.label}
+              {opt.subLabel && <small>{opt.subLabel}</small>}
+            </span>
+          </label>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function VerdictTag({ fraud, children }) {
+  const Icon = fraud ? ShieldAlert : CheckCircle2
+  return (
+    <span className={fraud ? 'tag tag-fraud' : 'tag tag-safe'}>
+      <Icon size={14} aria-hidden="true" />
+      {children}
+    </span>
+  )
+}
+
+function RiskScore({ score, threshold }) {
+  const hasThreshold = threshold !== undefined
+  // The caption hangs under the marker, and flips to its left when the marker is near the right edge
+  const caption = threshold > 55 ? { paddingRight: `${100 - threshold}%`, textAlign: 'right' } : { paddingLeft: `${threshold}%` }
+  return (
+    <>
+      <div
+        className="risk-gauge"
+        role="img"
+        aria-label={`${score}% on a scale of 0 to 100${hasThreshold ? `, flagged above ${threshold}%` : ''}`}
+      >
+        <i style={{ width: `${Math.min(100, Math.max(2, score))}%` }} />
+        {hasThreshold && <b style={{ left: `${threshold}%` }} />}
+      </div>
+      {hasThreshold && (
+        <p className="risk-threshold" style={caption}>
+          Flagged above {threshold}%
+        </p>
+      )}
+    </>
+  )
+}
+
+function RiskDrivers({ drivers, source }) {
+  const maxAbs = Math.max(...drivers.map((d) => Math.abs(d.contribution)), 0.05)
+  return (
+    <div>
+      <h3 className="text-base font-semibold">Why the Model Gave This Score</h3>
+      <ul className="drivers">
+        {drivers.map((driver) => {
+          const size = Math.abs(driver.contribution)
+          return (
+            <li key={driver.feature} className={driver.direction === 'risk_up' ? 'driver-up' : 'driver-down'}>
+              <span>
+                <strong>{driver.feature}</strong> {driver.displayValue && <em>{titleCase(driver.displayValue)}</em>}
+              </span>
+              <span className="driver-value">
+                {driver.contribution >= 0 ? '+' : '−'}
+                {size.toFixed(2)}
+              </span>
+              <span className="driver-bar">
+                <i style={{ width: `${Math.max(4, (size / maxAbs) * 100)}%` }} />
+                <small>{getImpactTag(driver.contribution)}</small>
+              </span>
+            </li>
+          )
+        })}
+      </ul>
+      <small>{source}</small>
+    </div>
+  )
+}
+
 export default function PredictionPage() {
   const navigate = useNavigate()
   const location = useLocation()
@@ -143,6 +284,8 @@ export default function PredictionPage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [result, setResult] = useState(null)
+  const verdictRef = useRef(null)
+  const errorRef = useRef(null)
   const [history, setHistory] = useState(() => {
     try {
       const saved = sessionStorage.getItem(HISTORY_KEY)
@@ -236,6 +379,14 @@ export default function PredictionPage() {
     }
   }, [location.state, scorePayload])
 
+  useEffect(() => {
+    if (result) revealIfHidden(verdictRef.current)
+  }, [result])
+
+  useEffect(() => {
+    if (error) revealIfHidden(errorRef.current)
+  }, [error])
+
   const updateField = (name, value) => {
     setForm((prev) => ({ ...prev, [name]: value }))
     if (error) setError('')
@@ -314,16 +465,17 @@ export default function PredictionPage() {
     doc.save('Fraudulent.pdf')
   }
 
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#3A2C1A]">Check Single Order</h1>
-          <p className="mt-1 text-sm text-[#6E5A42]">
-            Pick a quick scenario below or fill out the order details to check fraud risk in real time.
-          </p>
-        </div>
+  const checkoutHour = form.Transaction_Hour === '' ? 12 : Number(form.Transaction_Hour)
+  const fraudTone = { '--tone': 'var(--fraud)' }
+  const safeTone = { '--tone': 'var(--safe)' }
 
+  return (
+    <>
+      <div className="page-head">
+        <div>
+          <h1>Check Single Order</h1>
+          <p>Pick a quick scenario below or fill out the order details to check fraud risk in real time.</p>
+        </div>
         <button
           type="button"
           onClick={() => {
@@ -331,309 +483,155 @@ export default function PredictionPage() {
             setResult(null)
             setError('')
           }}
-          className="inline-flex items-center gap-1.5 self-start rounded-xl border border-[#DFCCA8] bg-[#FFFDF8] px-3.5 py-2 text-sm font-medium text-[#6E5A42] hover:bg-[#F7EFE0] hover:text-[#3A2C1A] min-h-[42px]"
+          className="btn"
         >
-          <RotateCcw className="h-4 w-4" aria-hidden="true" />
-          <span>Clear Form</span>
+          <RotateCcw size={16} aria-hidden="true" />
+          Clear Form
         </button>
       </div>
 
-      {/* Quick Presets & Real Test Cases */}
-      <section
-        aria-label="Quick scenarios and sample test cases"
-        className="space-y-3 rounded-2xl border border-[#EFE3C9] bg-[#FFFDF8] p-4 shadow-xs"
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[#856F54] mr-1">
-            <Sparkles className="h-3.5 w-3.5 text-[#D98A3D]" aria-hidden="true" />
-            1-Click Try It:
-          </span>
+      {/* Quick presets and real test cases */}
+      <section aria-label="Quick scenarios and sample test cases" className="quick-try">
+        <span>1-Click Try It</span>
+        <div className="chip-row">
           {SCENARIO_PRESETS.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              onClick={() => loadValues(preset.values, true)}
-              className="inline-flex items-center gap-2 rounded-xl border border-[#EFE3C9] bg-[#F8F1E1] px-3 py-1.5 text-xs font-semibold text-[#3A2C1A] transition-colors hover:border-[#D98A3D] hover:bg-[#FBF0DE] min-h-[36px]"
-            >
-              <span>{preset.label}</span>
-              <span
-                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                  preset.tone === 'fraud'
-                    ? 'bg-[#FAE3DF] text-[#943326]'
-                    : preset.tone === 'gold'
-                    ? 'bg-[#F7ECC5] text-[#694F10]'
-                    : 'bg-[#EEF3DC] text-[#355E2E]'
-                }`}
-              >
-                {preset.badge}
-              </span>
+            <button key={preset.id} type="button" onClick={() => loadValues(preset.values, true)} className="chip">
+              {preset.label}
+              <span className={`tag tag-${preset.tone}`}>{preset.badge}</span>
             </button>
           ))}
         </div>
 
         {samples.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 border-t border-[#EFE3C9] pt-3">
-            <span className="text-xs font-medium text-[#78634A] mr-1">Dataset samples:</span>
-            {samples.slice(0, 5).map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() =>
-                  loadValues(
-                    {
-                      Transaction_Amount: s.Transaction_Amount,
-                      Payment_Method: s.Payment_Method,
-                      Product_Category: s.Product_Category,
-                      Quantity: s.Quantity,
-                      Customer_Age: s.Customer_Age,
-                      Device_Used: s.Device_Used,
-                      Account_Age_Days: s.Account_Age_Days,
-                      Transaction_Hour: s.Transaction_Hour,
-                      Address_Match: s.Address_Match,
-                    },
-                    false
-                  )
-                }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#EFE3C9] bg-white px-2.5 py-1 text-xs font-medium text-[#3A2C1A] transition-colors hover:border-[#D98A3D] hover:bg-[#FBF0DE] min-h-[32px]"
-              >
-                <span>Case #{s.id}</span>
-                <span className="tabular-nums text-[#78634A]">${s.Transaction_Amount}</span>
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
-                    s.label.toLowerCase() === 'fraudulent'
-                      ? 'bg-[#FAE3DF] text-[#943326]'
-                      : 'bg-[#EEF3DC] text-[#355E2E]'
-                  }`}
+          <>
+            <span>Dataset samples</span>
+            <div className="chip-row">
+              {samples.slice(0, 5).map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() =>
+                    loadValues(
+                      {
+                        Transaction_Amount: s.Transaction_Amount,
+                        Payment_Method: s.Payment_Method,
+                        Product_Category: s.Product_Category,
+                        Quantity: s.Quantity,
+                        Customer_Age: s.Customer_Age,
+                        Device_Used: s.Device_Used,
+                        Account_Age_Days: s.Account_Age_Days,
+                        Transaction_Hour: s.Transaction_Hour,
+                        Address_Match: s.Address_Match,
+                      },
+                      false
+                    )
+                  }
+                  className="chip chip-quiet"
                 >
-                  {s.label}
-                </span>
-              </button>
-            ))}
-          </div>
+                  <span>
+                    Case #{s.id} <b>${s.Transaction_Amount}</b>
+                  </span>
+                  <span className={s.label.toLowerCase() === 'fraudulent' ? 'tag tag-fraud' : 'tag tag-safe'}>
+                    {s.label}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </>
         )}
       </section>
 
-      <div className="grid gap-6 lg:grid-cols-12">
-        {/* Form Column */}
-        <form
-          onSubmit={handleSubmit}
-          aria-labelledby="prediction-form-heading"
-          className="space-y-6 rounded-2xl border border-[#EFE3C9] bg-[#FFFDF8] p-6 shadow-xs lg:col-span-7"
-        >
-          <h2 id="prediction-form-heading" className="text-base font-semibold text-[#3A2C1A]">
-            Order Details
-          </h2>
+      <div className={result || loading ? 'check-layout has-verdict' : 'check-layout'}>
+        <form onSubmit={handleSubmit} aria-labelledby="prediction-form-heading" className="order-form">
+          <h2 id="prediction-form-heading">Order Details</h2>
 
           {error && (
-            <div
-              role="alert"
-              className="flex items-start gap-2.5 rounded-xl border border-[#E5B8AF] bg-[#FAE3DF] px-4 py-3 text-sm text-[#943326]"
-            >
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#C94A38]" aria-hidden="true" />
+            <div ref={errorRef} role="alert" className="notice" style={{ scrollMarginTop: 76 }}>
+              <AlertCircle size={18} aria-hidden="true" />
               <span>{error}</span>
             </div>
           )}
 
-          <fieldset className="space-y-4">
-            <legend className="text-xs font-semibold uppercase tracking-wider text-[#856F54]">
-              1. Purchase &amp; Payment
-            </legend>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <label htmlFor="Transaction_Amount" className="block text-sm font-medium text-[#3A2C1A] mb-1">
-                  Order Total <span className="text-[#C94A38]" aria-hidden="true">*</span>
-                </label>
-                <span id="amount-hint" className="block text-xs text-[#78634A] mb-1.5">
-                  Total charged amount in USD
-                </span>
-                <div className="relative">
-                  <span
-                    className="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-sm font-semibold text-[#856F54]"
-                    aria-hidden="true"
-                  >
-                    $
-                  </span>
-                  <input
-                    id="Transaction_Amount"
-                    name="Transaction_Amount"
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    required
-                    aria-describedby="amount-hint"
-                    value={form.Transaction_Amount}
-                    onChange={(e) => updateField('Transaction_Amount', e.target.value)}
-                    placeholder="52.72"
-                    className="w-full min-h-[46px] rounded-xl border border-[#DFCCA8] bg-white py-2 pr-3.5 pl-8 text-[#3A2C1A] focus:border-[#D98A3D] focus:outline-none focus:ring-2 focus:ring-[#D98A3D]/25"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="Quantity" className="block text-sm font-medium text-[#3A2C1A] mb-1">
-                  Item Quantity <span className="text-[#C94A38]" aria-hidden="true">*</span>
-                </label>
-                <span id="quantity-hint" className="block text-xs text-[#78634A] mb-1.5">
-                  Number of items in cart (1+)
-                </span>
-                <input
-                  id="Quantity"
-                  name="Quantity"
-                  type="number"
-                  step="1"
-                  min="1"
-                  required
-                  aria-describedby="quantity-hint"
-                  value={form.Quantity}
-                  onChange={(e) => updateField('Quantity', e.target.value)}
-                  placeholder="1"
-                  className="w-full min-h-[46px] rounded-xl border border-[#DFCCA8] bg-white px-3.5 py-2 text-[#3A2C1A] focus:border-[#D98A3D] focus:outline-none focus:ring-2 focus:ring-[#D98A3D]/25"
-                />
-              </div>
-            </div>
-
-            <div>
-              <span className="block text-sm font-medium text-[#3A2C1A] mb-2">
-                Payment Method <span className="text-[#C94A38]" aria-hidden="true">*</span>
-              </span>
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                {PAYMENT_OPTIONS.map((opt) => (
-                  <label
-                    key={opt.value}
-                    className={`flex cursor-pointer items-center justify-center rounded-xl border px-3 py-2.5 text-center text-sm font-medium transition-colors min-h-[44px] ${
-                      form.Payment_Method === opt.value
-                        ? 'border-[#D98A3D] bg-[#FBF0DE] text-[#9A571A] ring-1 ring-[#D98A3D]'
-                        : 'border-[#EFE3C9] bg-white text-[#6E5A42] hover:bg-[#F8F1E1]'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="Payment_Method"
-                      value={opt.value}
-                      checked={form.Payment_Method === opt.value}
-                      onChange={(e) => updateField('Payment_Method', e.target.value)}
-                      className="sr-only"
-                    />
-                    <span>{opt.label}</span>
-                  </label>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <span className="block text-sm font-medium text-[#3A2C1A] mb-2">
-                Product Category <span className="text-[#C94A38]" aria-hidden="true">*</span>
-              </span>
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-                {CATEGORY_OPTIONS.map((opt) => (
-                  <label
-                    key={opt.value}
-                    className={`flex cursor-pointer items-center justify-center rounded-xl border px-3 py-2.5 text-center text-sm font-medium transition-colors min-h-[44px] ${
-                      form.Product_Category === opt.value
-                        ? 'border-[#D98A3D] bg-[#FBF0DE] text-[#9A571A] ring-1 ring-[#D98A3D]'
-                        : 'border-[#EFE3C9] bg-white text-[#6E5A42] hover:bg-[#F8F1E1]'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="Product_Category"
-                      value={opt.value}
-                      checked={form.Product_Category === opt.value}
-                      onChange={(e) => updateField('Product_Category', e.target.value)}
-                      className="sr-only"
-                    />
-                    <span>{opt.label}</span>
-                  </label>
-                ))}
-              </div>
-            </div>
+          <fieldset>
+            <legend>1. Purchase &amp; Payment</legend>
+            <NumberField
+              name="Transaction_Amount"
+              label="Order Total"
+              hint="Total charged amount in USD"
+              currency="$"
+              step="0.01"
+              min="0"
+              placeholder="52.72"
+              value={form.Transaction_Amount}
+              onChange={updateField}
+            />
+            <NumberField
+              name="Quantity"
+              label="Item Quantity"
+              hint="Number of items in cart (1+)"
+              step="1"
+              min="1"
+              placeholder="1"
+              value={form.Quantity}
+              onChange={updateField}
+            />
+            <ChoiceGroup
+              name="Payment_Method"
+              label="Payment Method"
+              options={PAYMENT_OPTIONS}
+              value={form.Payment_Method}
+              onChange={updateField}
+            />
+            <ChoiceGroup
+              name="Product_Category"
+              label="Product Category"
+              options={CATEGORY_OPTIONS}
+              value={form.Product_Category}
+              onChange={updateField}
+              className="choices-five"
+            />
           </fieldset>
 
-          <fieldset className="space-y-4 border-t border-[#EFE3C9] pt-5">
-            <legend className="text-xs font-semibold uppercase tracking-wider text-[#856F54]">
-              2. Customer &amp; Checkout Context
-            </legend>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <label htmlFor="Customer_Age" className="block text-sm font-medium text-[#3A2C1A] mb-1">
-                  Customer Age <span className="text-[#C94A38]" aria-hidden="true">*</span>
+          <fieldset>
+            <legend>2. Customer &amp; Checkout Context</legend>
+            <NumberField
+              name="Customer_Age"
+              label="Customer Age"
+              hint="Age in years (18–100)"
+              unit="years"
+              min="1"
+              max="120"
+              placeholder="34"
+              value={form.Customer_Age}
+              onChange={updateField}
+            />
+            <NumberField
+              name="Account_Age_Days"
+              label="Account Age"
+              hint="How long ago the customer signed up"
+              unit="days"
+              min="0"
+              placeholder="180"
+              value={form.Account_Age_Days}
+              onChange={updateField}
+            />
+            <div className="field-wide">
+              <div className="row-between">
+                <label htmlFor="Transaction_Hour" className="field-label">
+                  Time of Checkout <Required />
                 </label>
-                <span id="age-hint" className="block text-xs text-[#78634A] mb-1.5">
-                  Age in years (18–100)
-                </span>
-                <div className="relative">
-                  <input
-                    id="Customer_Age"
-                    name="Customer_Age"
-                    type="number"
-                    min="1"
-                    max="120"
-                    required
-                    aria-describedby="age-hint"
-                    value={form.Customer_Age}
-                    onChange={(e) => updateField('Customer_Age', e.target.value)}
-                    placeholder="34"
-                    className="w-full min-h-[46px] rounded-xl border border-[#DFCCA8] bg-white py-2 pr-14 pl-3.5 text-[#3A2C1A] focus:border-[#D98A3D] focus:outline-none focus:ring-2 focus:ring-[#D98A3D]/25"
-                  />
-                  <span
-                    className="pointer-events-none absolute inset-y-0 right-3.5 flex items-center text-xs font-medium text-[#856F54]"
-                    aria-hidden="true"
-                  >
-                    years
-                  </span>
-                </div>
+                <span className="hour-label">{formatHourLabel(form.Transaction_Hour)}</span>
               </div>
-
-              <div>
-                <label htmlFor="Account_Age_Days" className="block text-sm font-medium text-[#3A2C1A] mb-1">
-                  Account Age <span className="text-[#C94A38]" aria-hidden="true">*</span>
-                </label>
-                <span id="acc-hint" className="block text-xs text-[#78634A] mb-1.5">
-                  How long ago the customer signed up
-                </span>
-                <div className="relative">
-                  <input
-                    id="Account_Age_Days"
-                    name="Account_Age_Days"
-                    type="number"
-                    min="0"
-                    required
-                    aria-describedby="acc-hint"
-                    value={form.Account_Age_Days}
-                    onChange={(e) => updateField('Account_Age_Days', e.target.value)}
-                    placeholder="180"
-                    className="w-full min-h-[46px] rounded-xl border border-[#DFCCA8] bg-white py-2 pr-12 pl-3.5 text-[#3A2C1A] focus:border-[#D98A3D] focus:outline-none focus:ring-2 focus:ring-[#D98A3D]/25"
-                  />
-                  <span
-                    className="pointer-events-none absolute inset-y-0 right-3.5 flex items-center text-xs font-medium text-[#856F54]"
-                    aria-hidden="true"
-                  >
-                    days
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-[#EFE3C9] bg-[#F8F1E1] p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                <label htmlFor="Transaction_Hour" className="text-sm font-medium text-[#3A2C1A]">
-                  Time of Checkout <span className="text-[#C94A38]" aria-hidden="true">*</span>
-                </label>
-                <span className="rounded-full border border-[#EBD2AE] bg-[#FFFBF2] px-2.5 py-0.5 text-xs font-semibold text-[#9A571A] tabular-nums">
-                  {formatHourLabel(form.Transaction_Hour)}
-                </span>
-              </div>
-              <div className="flex items-center gap-3">
+              <div className="hour-row">
                 <input
                   type="range"
                   min="0"
                   max="23"
                   aria-label="Checkout hour slider"
-                  value={form.Transaction_Hour === '' ? 12 : Number(form.Transaction_Hour)}
+                  value={checkoutHour}
                   onChange={(e) => updateField('Transaction_Hour', e.target.value)}
-                  className="flex-1 accent-[#D98A3D] cursor-pointer"
+                  className="slider"
+                  style={{ '--fill': `${Math.min(100, Math.max(0, (checkoutHour / 23) * 100))}%` }}
                 />
                 <input
                   id="Transaction_Hour"
@@ -644,347 +642,195 @@ export default function PredictionPage() {
                   required
                   value={form.Transaction_Hour}
                   onChange={(e) => updateField('Transaction_Hour', e.target.value)}
-                  className="w-20 min-h-[42px] rounded-xl border border-[#DFCCA8] bg-white px-3 py-1.5 text-center text-sm font-semibold text-[#3A2C1A] tabular-nums focus:border-[#D98A3D] focus:outline-none"
+                  className="input"
                 />
               </div>
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <span className="block text-sm font-medium text-[#3A2C1A] mb-2">
-                  Device Used <span className="text-[#C94A38]" aria-hidden="true">*</span>
-                </span>
-                <div className="grid grid-cols-3 gap-2">
-                  {DEVICE_OPTIONS.map((opt) => (
-                    <label
-                      key={opt.value}
-                      className={`flex cursor-pointer items-center justify-center rounded-xl border px-3 py-2.5 text-sm font-medium transition-colors min-h-[44px] ${
-                        form.Device_Used === opt.value
-                          ? 'border-[#D98A3D] bg-[#FBF0DE] text-[#9A571A] ring-1 ring-[#D98A3D]'
-                          : 'border-[#EFE3C9] bg-white text-[#6E5A42] hover:bg-[#F8F1E1]'
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="Device_Used"
-                        value={opt.value}
-                        checked={form.Device_Used === opt.value}
-                        onChange={(e) => updateField('Device_Used', e.target.value)}
-                        className="sr-only"
-                      />
-                      <span>{opt.label}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <span className="block text-sm font-medium text-[#3A2C1A] mb-2">
-                  Shipping = Billing Address? <span className="text-[#C94A38]" aria-hidden="true">*</span>
-                </span>
-                <div className="grid grid-cols-2 gap-2">
-                  {ADDRESS_OPTIONS.map((opt) => (
-                    <label
-                      key={opt.value}
-                      className={`flex cursor-pointer items-center justify-center rounded-xl border px-3 py-2.5 text-center text-xs sm:text-sm font-medium transition-colors min-h-[44px] ${
-                        form.Address_Match === opt.value
-                          ? 'border-[#D98A3D] bg-[#FBF0DE] text-[#9A571A] ring-1 ring-[#D98A3D]'
-                          : 'border-[#EFE3C9] bg-white text-[#6E5A42] hover:bg-[#F8F1E1]'
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="Address_Match"
-                        value={opt.value}
-                        checked={form.Address_Match === opt.value}
-                        onChange={(e) => updateField('Address_Match', e.target.value)}
-                        className="sr-only"
-                      />
-                      <span>{opt.label}</span>
-                    </label>
-                  ))}
-                </div>
+              <div className="hour-marks" aria-hidden="true">
+                <span>12 AM</span>
+                <span>6 AM</span>
+                <span>12 PM</span>
+                <span>6 PM</span>
+                <span>11 PM</span>
               </div>
             </div>
+            <ChoiceGroup
+              name="Device_Used"
+              label="Device Used"
+              options={DEVICE_OPTIONS}
+              value={form.Device_Used}
+              onChange={updateField}
+              half
+            />
+            <ChoiceGroup
+              name="Address_Match"
+              label="Shipping = Billing Address?"
+              options={ADDRESS_OPTIONS}
+              value={form.Address_Match}
+              onChange={updateField}
+              half
+            />
           </fieldset>
 
-          <fieldset className="space-y-3 border-t border-[#EFE3C9] pt-5">
-            <legend className="text-xs font-semibold uppercase tracking-wider text-[#856F54]">
-              3. Choose Model
-            </legend>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {modelOptions.map((opt) => (
-                <label
-                  key={opt.value}
-                  className={`flex cursor-pointer flex-col justify-center rounded-xl border px-4 py-3 text-sm transition-colors min-h-[54px] ${
-                    form.Model === opt.value
-                      ? 'border-[#D98A3D] bg-[#FBF0DE] text-[#3A2C1A] ring-1 ring-[#D98A3D]'
-                      : 'border-[#EFE3C9] bg-white text-[#6E5A42] hover:bg-[#F8F1E1]'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="Model"
-                    value={opt.value}
-                    checked={form.Model === opt.value}
-                    onChange={(e) => updateField('Model', e.target.value)}
-                    className="sr-only"
-                  />
-                  <span className="font-semibold">{opt.label}</span>
-                  {opt.subLabel && <span className="text-[11px] text-[#78634A] mt-0.5">{opt.subLabel}</span>}
-                </label>
-              ))}
-            </div>
+          <fieldset>
+            <legend>3. Choose Model</legend>
+            <ChoiceGroup
+              name="Model"
+              label="Choose Model"
+              showLabel={false}
+              options={modelOptions}
+              value={form.Model}
+              onChange={updateField}
+            />
           </fieldset>
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="flex w-full min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[#D98A3D] px-5 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#C2762B] disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <ShieldAlert className="h-4 w-4" aria-hidden="true" />
-            <span>{loading ? 'Checking Order...' : 'Check Order Risk'}</span>
+          <button type="submit" disabled={loading} className="btn btn-primary">
+            <ShieldAlert size={17} aria-hidden="true" />
+            {loading ? 'Checking Order...' : 'Check Order Risk'}
           </button>
         </form>
 
-        {/* Verdict Column */}
-        <section aria-live="polite" aria-labelledby="verdict-heading" className="lg:col-span-5">
-          <div className="sticky top-20 rounded-2xl border border-[#EFE3C9] bg-[#FFFDF8] p-6 shadow-xs">
-            <h2 id="verdict-heading" className="text-base font-semibold text-[#3A2C1A]">
-              Risk Verdict
-            </h2>
-
-            {!result ? (
-              <div className="mt-6 flex flex-col items-center justify-center rounded-xl border border-dashed border-[#DFCCA8] bg-[#F8F1E1]/60 px-6 py-14 text-center">
-                <div className="flex h-12 w-12 items-center justify-center rounded-full border border-[#EBD2AE] bg-[#FBF0DE] text-[#D98A3D]">
-                  <ShieldCheck className="h-6 w-6" aria-hidden="true" />
-                </div>
-                <p className="mt-3 text-sm font-semibold text-[#3A2C1A]">Ready to Screen an Order</p>
-                <p className="mt-1 max-w-xs text-xs leading-relaxed text-[#6E5A42]">
-                  Click any <span className="font-semibold text-[#3A2C1A]">1-Click Try It</span> scenario at the top or
-                  fill out the order form and click <span className="font-semibold text-[#3A2C1A]">Check Order Risk</span>.
+        <section ref={verdictRef} aria-live="polite" aria-labelledby="verdict-heading" className="verdict">
+          {loading ? (
+            <>
+              <h2 id="verdict-heading">Risk Verdict</h2>
+              <div className="verdict-body">
+                <span className="sr-only">Checking order...</span>
+                <span className="skeleton h-28" />
+                <span className="skeleton h-4 w-3/4" />
+                <span className="skeleton h-4 w-11/12" />
+                <span className="skeleton h-4 w-3/5" />
+                <span className="skeleton h-4 w-4/5" />
+                <span className="skeleton h-28" />
+              </div>
+            </>
+          ) : !result ? (
+            <>
+              <h2 id="verdict-heading">Risk Verdict</h2>
+              <div className="verdict-empty">
+                <ShieldCheck size={46} aria-hidden="true" />
+                <strong>Ready to Screen an Order</strong>
+                <p>
+                  Click any <b>1-Click Try It</b> scenario at the top or fill out the order form and click{' '}
+                  <b>Check Order Risk</b>.
                 </p>
               </div>
-            ) : (
-              <div className="mt-5 space-y-5">
-                <div
-                  className={`rounded-xl border p-4 ${
-                    result.isFraudulent
-                      ? 'border-[#E5B8AF] bg-[#FAE3DF] text-[#943326]'
-                      : 'border-[#C9DBAA] bg-[#EEF3DC] text-[#355E2E]'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-center gap-3">
-                      {result.isFraudulent ? (
-                        <ShieldAlert className="h-7 w-7 shrink-0 text-[#C94A38]" aria-hidden="true" />
-                      ) : (
-                        <CheckCircle2 className="h-7 w-7 shrink-0 text-[#4D7C3F]" aria-hidden="true" />
-                      )}
-                      <div>
-                        <p className="text-xs font-semibold uppercase tracking-wider opacity-80">Verdict</p>
-                        <p className="text-xl font-extrabold">{result.prediction}</p>
-                      </div>
-                    </div>
-                    <span className="rounded-lg bg-white/85 px-2.5 py-1 text-xs font-semibold text-[#3A2C1A]">
-                      {result.model}
-                    </span>
+            </>
+          ) : (
+            <div style={result.isFraudulent ? fraudTone : safeTone}>
+              <div className="verdict-block">
+                <div className="row-between">
+                  <div>
+                    <h2 id="verdict-heading">Risk Verdict</h2>
+                    <p className="verdict-value">{result.prediction}</p>
                   </div>
-
-                  <p className="mt-3 rounded-lg bg-white/75 px-3 py-2 text-xs font-medium">
-                    {result.isFraudulent
-                      ? 'Recommended Action: Hold shipment and verify customer identity or billing details.'
-                      : 'Recommended Action: Looks safe — transaction aligns with normal customer behavior.'}
-                  </p>
-
                   {result.fraudProbability !== null && (
-                    <div className="mt-4">
-                      <div className="flex items-center justify-between text-xs font-semibold">
-                        <span>
-                          Fraud Risk Score
-                          {result.thresholdPct !== undefined && (
-                            <span className="ml-1 font-normal opacity-80">(Flagged above {result.thresholdPct}%)</span>
-                          )}
-                        </span>
-                        <span className="tabular-nums">{result.fraudProbability}%</span>
-                      </div>
-                      <div className="mt-1.5 h-2.5 w-full overflow-hidden rounded-full bg-white/80">
-                        <div
-                          className={`h-full rounded-full transition-all ${
-                            result.isFraudulent ? 'bg-[#C94A38]' : 'bg-[#4D7C3F]'
-                          }`}
-                          style={{ width: `${Math.min(100, Math.max(2, result.fraudProbability))}%` }}
-                        />
-                      </div>
+                    <div className="verdict-score">
+                      <p>Fraud Risk Score</p>
+                      <p className="verdict-value">{result.fraudProbability}%</p>
                     </div>
                   )}
                 </div>
+                {result.fraudProbability !== null && (
+                  <RiskScore score={result.fraudProbability} threshold={result.thresholdPct} />
+                )}
+              </div>
 
-                {result.featureContributions?.drivers?.length > 0 && (() => {
-                  const fc = result.featureContributions
-                  const maxAbs = Math.max(...fc.drivers.map((d) => Math.abs(d.contribution)), 0.05)
-                  return (
-                    <div className="space-y-2.5">
-                      <div>
-                        <h3 className="text-xs font-semibold uppercase tracking-wider text-[#856F54]">
-                          Why the Model Gave This Score
-                        </h3>
-                        <p className="mt-0.5 text-[11px] text-[#78634A]">
-                          Clay-red bars raise fraud risk; olive-green bars lower it ({fc.source}).
-                        </p>
-                      </div>
-                      <ul className="space-y-2">
-                        {fc.drivers.map((driver) => {
-                          const isRiskUp = driver.direction === 'risk_up'
-                          const widthPct = Math.max(8, Math.round((Math.abs(driver.contribution) / maxAbs) * 100))
-                          const signedVal = `${driver.contribution >= 0 ? '+' : ''}${driver.contribution.toFixed(2)}`
-                          return (
-                            <li
-                              key={driver.feature}
-                              className="rounded-xl border border-[#EFE3C9] bg-[#F8F1E1]/80 px-3 py-2"
-                            >
-                              <div className="flex items-center justify-between gap-2 text-xs">
-                                <span className="font-semibold text-[#3A2C1A]">
-                                  {driver.feature}
-                                  {driver.displayValue && (
-                                    <span className="ml-1.5 font-normal text-[#78634A] capitalize">
-                                      ({driver.displayValue})
-                                    </span>
-                                  )}
-                                </span>
-                                <span
-                                  className={`inline-flex items-center gap-1 font-semibold tabular-nums ${
-                                    isRiskUp ? 'text-[#943326]' : 'text-[#355E2E]'
-                                  }`}
-                                >
-                                  {isRiskUp ? (
-                                    <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
-                                  ) : (
-                                    <TrendingDown className="h-3.5 w-3.5" aria-hidden="true" />
-                                  )}
-                                  <span>{getImpactTag(driver.contribution)}</span>
-                                  <span className="text-[10px] opacity-75">({signedVal})</span>
-                                </span>
-                              </div>
-                              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#EFE3C9]">
-                                <div
-                                  className={`h-full rounded-full ${isRiskUp ? 'bg-[#C94A38]' : 'bg-[#5E8B4D]'}`}
-                                  style={{ width: `${widthPct}%` }}
-                                />
-                              </div>
-                            </li>
-                          )
-                        })}
-                      </ul>
+              <div className="verdict-body">
+                <p className="verdict-action">
+                  {result.isFraudulent ? (
+                    <ShieldAlert size={20} aria-hidden="true" />
+                  ) : (
+                    <CheckCircle2 size={20} aria-hidden="true" />
+                  )}
+                  <span>
+                    <strong>Recommended Action:</strong>{' '}
+                    {result.isFraudulent
+                      ? 'Hold shipment and verify customer identity or billing details.'
+                      : 'Looks safe — transaction aligns with normal customer behavior.'}
+                  </span>
+                </p>
+
+                {result.featureContributions?.drivers?.length > 0 && (
+                  <RiskDrivers
+                    drivers={result.featureContributions.drivers}
+                    source={result.featureContributions.source}
+                  />
+                )}
+
+                <dl className="order-summary">
+                  {[
+                    ['Order Total', `$${result.summary.Transaction_Amount}`],
+                    ['Payment Method', titleCase(result.summary.Payment_Method)],
+                    ['Product Category', titleCase(result.summary.Product_Category)],
+                    ['Quantity', result.summary.Quantity],
+                    ['Customer Age', `${result.summary.Customer_Age} yrs`],
+                    ['Device Used', titleCase(result.summary.Device_Used)],
+                    ['Account Age', `${result.summary.Account_Age_Days} days`],
+                    ['Checkout Time', formatHourLabel(result.summary.Transaction_Hour)],
+                    ['Address Match', result.summary.Address_Match],
+                  ].map(([k, v]) => (
+                    <div key={k}>
+                      <dt>{k}</dt>
+                      <dd>{v}</dd>
                     </div>
-                  )
-                })()}
+                  ))}
+                </dl>
+                <small>Scored by {result.model}</small>
 
-                <div className="overflow-hidden rounded-xl border border-[#EFE3C9]">
-                  <table className="min-w-full divide-y divide-[#EFE3C9] text-sm">
-                    <thead className="bg-[#F8F1E1]">
-                      <tr>
-                        <th scope="col" className="px-4 py-2.5 text-left text-xs font-semibold uppercase text-[#6E5A42]">
-                          Order Field
-                        </th>
-                        <th scope="col" className="px-4 py-2.5 text-right text-xs font-semibold uppercase text-[#6E5A42]">
-                          Value
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#EFE3C9]/70 bg-white">
-                      {[
-                        ['Order Total', `$${result.summary.Transaction_Amount}`],
-                        ['Payment Method', result.summary.Payment_Method],
-                        ['Product Category', result.summary.Product_Category],
-                        ['Quantity', result.summary.Quantity],
-                        ['Customer Age', `${result.summary.Customer_Age} yrs`],
-                        ['Device Used', result.summary.Device_Used],
-                        ['Account Age', `${result.summary.Account_Age_Days} days`],
-                        ['Checkout Time', formatHourLabel(result.summary.Transaction_Hour)],
-                        ['Address Match', result.summary.Address_Match],
-                      ].map(([k, v]) => (
-                        <tr key={k}>
-                          <td className="px-4 py-2.5 text-[#6E5A42]">{k}</td>
-                          <td className="px-4 py-2.5 text-right font-medium text-[#3A2C1A] tabular-nums capitalize">
-                            {v}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleDownloadPdf}
-                  className="flex w-full min-h-[46px] items-center justify-center gap-2 rounded-xl border border-[#DFCCA8] bg-white px-4 py-2.5 text-sm font-semibold text-[#3A2C1A] shadow-xs transition-colors hover:bg-[#F7EFE0]"
-                >
-                  <Download className="h-4 w-4 text-[#D98A3D]" aria-hidden="true" />
-                  <span>Download PDF Report</span>
+                <button type="button" onClick={handleDownloadPdf} className="btn">
+                  <Download size={17} aria-hidden="true" />
+                  Download PDF Report
                 </button>
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </section>
       </div>
 
-      {/* Recent Evaluations History */}
+      {/* Recent evaluations, kept for this browser session */}
       {history.length > 0 && (
-        <section aria-labelledby="history-heading" className="rounded-2xl border border-[#EFE3C9] bg-[#FFFDF8] p-6 shadow-xs">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Clock className="h-4 w-4 text-[#78634A]" aria-hidden="true" />
-              <h2 id="history-heading" className="text-base font-semibold text-[#3A2C1A]">
-                Recent Checks (Click to Reopen)
-              </h2>
-            </div>
+        <section aria-labelledby="history-heading" className="history">
+          <div className="row-between">
+            <h2 id="history-heading">Recent Checks (Click to Reopen)</h2>
             <button
               type="button"
               onClick={() => {
                 setHistory([])
                 sessionStorage.removeItem(HISTORY_KEY)
               }}
-              className="text-xs font-medium text-[#78634A] hover:text-[#3A2C1A]"
+              className="btn-text"
             >
               Clear history
             </button>
           </div>
 
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <ul>
             {history.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setForm(item.formSnapshot)
-                  setResult(item.result)
-                }}
-                className="flex flex-col justify-between rounded-xl border border-[#EFE3C9] bg-[#F8F1E1]/80 p-3.5 text-left transition-colors hover:border-[#D98A3D] hover:bg-[#FBF0DE]"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="tabular-nums text-sm font-bold text-[#3A2C1A]">
-                    ${item.formSnapshot.Transaction_Amount}
+              <li key={item.id}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForm(item.formSnapshot)
+                    setResult(item.result)
+                    revealIfHidden(verdictRef.current)
+                  }}
+                >
+                  <b>${item.formSnapshot.Transaction_Amount}</b>
+                  <span className="history-verdict">
+                    <VerdictTag fraud={item.result.isFraudulent}>{item.result.prediction}</VerdictTag>
+                    {item.result.fraudProbability !== null && `${item.result.fraudProbability}%`}
                   </span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                      item.result.isFraudulent
-                        ? 'bg-[#FAE3DF] text-[#943326]'
-                        : 'bg-[#EEF3DC] text-[#355E2E]'
-                    }`}
-                  >
-                    {item.result.prediction} ({item.result.fraudProbability}%)
-                  </span>
-                </div>
-                <p className="mt-1.5 text-xs text-[#6E5A42] capitalize">
-                  {item.result.summary.Payment_Method} · {item.result.summary.Device_Used} · {item.result.model}
-                </p>
-                <p className="mt-1 text-[11px] text-[#856F54]">{item.timestamp}</p>
-              </button>
+                  <small>
+                    {titleCase(item.result.summary.Payment_Method)} · {titleCase(item.result.summary.Device_Used)}
+                  </small>
+                  <small className="history-model">{item.result.model}</small>
+                  <small className="history-time">{item.timestamp}</small>
+                </button>
+              </li>
             ))}
-          </div>
+          </ul>
         </section>
       )}
-    </div>
+    </>
   )
 }
